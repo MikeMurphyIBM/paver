@@ -2,6 +2,7 @@
 set -e
 
 # --- Configuration ---
+# We use the environment variable injected by Code Engine
 API_KEY="${PVS_MONITOR_API_KEY}"
 LOGS_INSTANCE_ID="f6927a6a-a0b3-4f0b-9ec0-796277817c79"
 LOGS_REGION="us-south"
@@ -10,16 +11,18 @@ LOGS_INGRESS_URL="https://${LOGS_INSTANCE_ID}.ingress.${LOGS_REGION}.logs.cloud.
 WORKSPACES=("9c27948b-e71d-41c1-8375-cf6ff0d70942:Primary-dal10" "773bc2b7-77b2-478d-b7a1-04df81c1d190:Secondary-wdc07")
 MONITORED_RESOURCES=("3125ae65-b2c5-45b8-9153-ebef35e63686")
 
+# DEBUG: Check if the API key is actually present (but hide the actual key)
 if [ -z "$API_KEY" ]; then
-  echo "Error: PVS_MONITOR_API_KEY environment variable is not set"
+  echo "CRITICAL ERROR: PVS_MONITOR_API_KEY is EMPTY. The secret mapping in Code Engine is not working."
   exit 1
+else
+  echo "API Key detected. Length: ${#API_KEY} characters."
 fi
 
 echo "Authenticating ibmcloud CLI..."
-# This logs the CLI into the session so 'ibmcloud pi' commands work
+# Using --apikey with a variable. We wrap it in quotes to handle any special characters.
 ibmcloud login --apikey "$API_KEY" -r us-south > /dev/null
 
-# We still need a bearer token for the direct curl call to Cloud Logs
 echo "Obtaining bearer token for Logs Ingress..."
 TOKEN=$(ibmcloud iam oauth-tokens | grep -v "Your IAM token" | tr -d ' ')
 
@@ -38,8 +41,6 @@ for WS_ENTRY in "${WORKSPACES[@]}"; do
 
   for RES_ID in "${MONITORED_RESOURCES[@]}"; do
     echo "  Collecting data for resource $RES_ID..."
-    
-    # Now these commands will work because we used 'ibmcloud login'
     VOL_JSON=$(ibmcloud pi volume get "$RES_ID" --json)
     VG_JSON=$(ibmcloud pi volume-group storage-details "$RES_ID" --json)
 
