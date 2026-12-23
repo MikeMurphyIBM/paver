@@ -2,7 +2,6 @@
 set -e
 
 # --- Configuration ---
-# Use environment variables provided by Code Engine
 API_KEY="${PVS_MONITOR_API_KEY}"
 LOGS_INSTANCE_ID="f6927a6a-a0b3-4f0b-9ec0-796277817c79"
 LOGS_REGION="us-south"
@@ -11,19 +10,18 @@ LOGS_INGRESS_URL="https://${LOGS_INSTANCE_ID}.ingress.${LOGS_REGION}.logs.cloud.
 WORKSPACES=("9c27948b-e71d-41c1-8375-cf6ff0d70942:Primary-dal10" "773bc2b7-77b2-478d-b7a1-04df81c1d190:Secondary-wdc07")
 MONITORED_RESOURCES=("3125ae65-b2c5-45b8-9153-ebef35e63686")
 
-# CBR Header - Not needed in standard CE jobs unless specifically restricted
-CBR_HEADER="IBM-Cloud-Req-Ctx: $IBM_CLOUD_REQ_CTX"
-
 if [ -z "$API_KEY" ]; then
   echo "Error: PVS_MONITOR_API_KEY environment variable is not set"
   exit 1
 fi
 
-echo "Authenticating with IBM Cloud..."
-TOKEN=$(curl -s -X POST "https://iam.cloud.ibm.com/identity/token" \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "grant_type=urn:ibm:params:oauth:grant-type:apikey&apikey=$API_KEY" \
-  | jq -r '.access_token')
+echo "Authenticating ibmcloud CLI..."
+# This logs the CLI into the session so 'ibmcloud pi' commands work
+ibmcloud login --apikey "$API_KEY" -r us-south > /dev/null
+
+# We still need a bearer token for the direct curl call to Cloud Logs
+echo "Obtaining bearer token for Logs Ingress..."
+TOKEN=$(ibmcloud iam oauth-tokens | grep -v "Your IAM token" | tr -d ' ')
 
 if [ -z "$TOKEN" ] || [ "$TOKEN" == "null" ]; then
   echo "Error: Failed to obtain IAM token"
@@ -40,15 +38,17 @@ for WS_ENTRY in "${WORKSPACES[@]}"; do
 
   for RES_ID in "${MONITORED_RESOURCES[@]}"; do
     echo "  Collecting data for resource $RES_ID..."
+    
+    # Now these commands will work because we used 'ibmcloud login'
     VOL_JSON=$(ibmcloud pi volume get "$RES_ID" --json)
     VG_JSON=$(ibmcloud pi volume-group storage-details "$RES_ID" --json)
 
-    RESOURCE_DATA=$(jq -n \
-      --arg ts "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
-      --arg ws "$WS_LABEL" \
-      --arg res "$RES_ID" \
-      --argjson vol "$VOL_JSON" \
-      --argjson vg "$VG_JSON" \
+    RESOURCE_DATA=(jq -n \
+      --arg ts "(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+      --arg ws "WS_LABEL" \
+      --arg res "RES_ID" \
+      --argjson vol "VOL_JSON" \
+      --argjson vg "VG_JSON" \
       '{
         timestamp: $ts,
         workspace: $ws,
@@ -64,12 +64,11 @@ for WS_ENTRY in "${WORKSPACES[@]}"; do
   done
 done
 
-FINAL_PAYLOAD=$(printf '%s\n' "${PAYLOAD_ARRAY[@]}" | jq -s '.')
+FINAL_PAYLOAD=(printf '%s\n' "{PAYLOAD_ARRAY[@]}" | jq -s '.')
 echo "Sending data to IBM Cloud Logs..."
-RESPONSE=$(curl -s -X POST "$LOGS_INGRESS_URL" \
-  -H "Authorization: Bearer $TOKEN" \
+RESPONSE=$(curl -s -X POST "LOGS_INGRESS_URL" \
+  -H "Authorization: Bearer TOKEN" \
   -H "Content-Type: application/json" \
-  -H "$CBR_HEADER" \
   -d "$FINAL_PAYLOAD")
 
 echo "Ingress Response: $RESPONSE"
